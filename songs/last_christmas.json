@@ -1,0 +1,13 @@
+{
+  "id": "last_christmas",
+  "name": "Last Christmas · Once bitten 四句",
+  "timing_note": "从参考录音测量；成片0秒=Once起唱前0.5秒。不同录音和小红书曲库版本须校准。仅时间和短歌词，不含音频。",
+  "flash_times": [1.0, 3.2, 6.0, 7.7],
+  "lyrics_end": 8.9,
+  "lines": [
+    {"start": 0.5, "en": "Once bitten,", "zh": "被咬过一次"},
+    {"start": 2.1, "en": "and twice shy", "zh": "第二次就害羞了"},
+    {"start": 4.8, "en": "I keep my distance", "zh": "我和你保持距离"},
+    {"start": 6.5, "en": "but you still catch my eye", "zh": "可你还是吸引了我的目光"}
+  ]
+}
