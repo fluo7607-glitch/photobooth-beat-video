@@ -1,3 +1,7 @@
+from argparse import Namespace
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 import photobooth as p
@@ -110,6 +114,152 @@ class TimelineTests(unittest.TestCase):
         self.assertAlmostEqual(p.flash_alpha(1, 1), .85)
         self.assertEqual(p.flash_alpha(.94, 1), 0)
         self.assertEqual(p.flash_alpha(1.26, 1), 0)
+
+
+class RenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name).resolve()
+        cls.video = cls.root / 'input.mp4'
+        subprocess.run(
+            [p.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y',
+             '-f', 'lavfi', '-i', 'color=c=navy:s=90x160:r=30:d=12',
+             '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(cls.video)],
+            check=True,
+        )
+        cls.work = cls.root / 'work'
+        (cls.work / 'photos').mkdir(parents=True)
+        for i in range(1, 5):
+            p.Image.new('RGB', (120, 160), (40 * i, 80, 120)).save(cls.work / 'photos' / ('%d.png' % i))
+        poses = [1.0, 3.2, 6.0, 7.7]
+        p.write_json(cls.work / 'analysis.json', {
+            'version': 1,
+            'video_sha256': p.fingerprint(cls.video),
+            'video_name': cls.video.name,
+            'normalized': {'width': p.W, 'height': p.H, 'fps': p.FPS, 'duration': 12.0},
+            'mode': 'manual',
+            'poses': [{'time': t} for t in poses],
+            'song': 'last_christmas',
+            'timeline_feasible': True,
+            'warnings': [],
+        })
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _render_args(self, out_path, **overrides):
+        params = dict(
+            video=str(self.video),
+            work=str(self.work),
+            out=str(out_path),
+            music=None,
+            no_music=False,
+            song='last_christmas',
+            poses=None,
+            font=None,
+            cjk_font=None,
+            hand_font=None,
+            year=2026,
+        )
+        params.update(overrides)
+        return Namespace(**params)
+
+    def _probe_media(self, path):
+        info = subprocess.run([p.ffmpeg(), '-hide_banner', '-i', str(path)],
+                              capture_output=True, text=True).stderr
+        frame_count = sum(1 for _ in p.frames(path, 90, 160))
+        video_dur = frame_count / p.FPS
+        has_audio = 'Audio:' in info
+        audio_dur = None
+        pcm = None
+        if has_audio:
+            raw = subprocess.run(
+                [p.ffmpeg(), '-v', 'error', '-i', str(path), '-vn',
+                 '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'],
+                capture_output=True, check=True,
+            ).stdout
+            pcm = p.np.frombuffer(raw, p.np.float32)
+            audio_dur = len(pcm) / 16000.0
+        return info, video_dur, has_audio, audio_dur, pcm
+
+    def test_render_default_outputs_silent_and_music(self):
+        out = self.root / 'default' / '成片.mp4'
+        with patch.object(p, 'photo_faces', return_value=[[], [], [], []]):
+            p.render(self._render_args(out))
+        silent = out.with_name('成片_静音.mp4')
+        music = out.with_name('成片_带音乐.mp4')
+        self.assertFalse(out.exists())
+        self.assertTrue(silent.is_file())
+        self.assertTrue(music.is_file())
+        self.assertTrue((out.parent / '成片_关键帧' / 'flash1.jpg').is_file())
+        self.assertTrue(out.with_suffix('.render.json').is_file())
+        report = p.read_json(out.with_suffix('.render.json'))
+        self.assertEqual(report['outputs'], {'silent': str(silent), 'music': str(music)})
+        self.assertEqual(report['audio_source'], 'song: last_christmas.mp3')
+
+        _, s_vdur, s_has_audio, _, _ = self._probe_media(silent)
+        self.assertFalse(s_has_audio)
+        self.assertAlmostEqual(s_vdur, 10.9, places=2)
+
+        info, m_vdur, m_has_audio, m_adur, pcm = self._probe_media(music)
+        self.assertTrue(m_has_audio)
+        self.assertIn('Audio: aac', info)
+        self.assertAlmostEqual(m_vdur, 10.9, places=2)
+        self.assertAlmostEqual(m_adur, m_vdur, delta=0.05)
+        tail_rms = float(p.np.sqrt(p.np.mean(pcm[-1600:] ** 2)))
+        body_rms = float(p.np.sqrt(p.np.mean(pcm[16000:144000] ** 2)))
+        self.assertLess(tail_rms, body_rms * 0.2)
+
+    def test_render_no_music_outputs_only_silent(self):
+        out = self.root / 'nomusic' / '成片.mp4'
+        with patch.object(p, 'photo_faces', return_value=[[], [], [], []]):
+            p.render(self._render_args(out, no_music=True))
+        silent = out.with_name('成片_静音.mp4')
+        music = out.with_name('成片_带音乐.mp4')
+        self.assertTrue(silent.is_file())
+        self.assertFalse(music.exists())
+        report = p.read_json(out.with_suffix('.render.json'))
+        self.assertEqual(report['outputs'], {'silent': str(silent), 'music': None})
+        self.assertIn('no-music', report['audio_source'])
+        _, _, has_audio, _, _ = self._probe_media(silent)
+        self.assertFalse(has_audio)
+
+    def test_render_custom_music_replaces_builtin(self):
+        wav = self.root / 'custom.wav'
+        subprocess.run(
+            [p.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y',
+             '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2.0', str(wav)],
+            check=True,
+        )
+        out = self.root / 'custom' / '成片.mp4'
+        with patch.object(p, 'photo_faces', return_value=[[], [], [], []]):
+            p.render(self._render_args(out, music=str(wav)))
+        silent = out.with_name('成片_静音.mp4')
+        music = out.with_name('成片_带音乐.mp4')
+        self.assertTrue(silent.is_file())
+        self.assertTrue(music.is_file())
+        _, m_vdur, m_has_audio, m_adur, _ = self._probe_media(music)
+        self.assertTrue(m_has_audio)
+        self.assertAlmostEqual(m_adur, m_vdur, delta=0.05)
+        report = p.read_json(out.with_suffix('.render.json'))
+        self.assertTrue(report['audio_source'].startswith('user: '))
+
+    def test_render_song_without_audio_warns_and_outputs_silent_only(self):
+        song_no_audio = p.load_song('last_christmas')
+        song_no_audio.pop('audio', None)
+        out = self.root / 'no_song_audio' / '成片.mp4'
+        with patch.object(p, 'photo_faces', return_value=[[], [], [], []]), \
+                patch.object(p, 'load_song', return_value=song_no_audio):
+            p.render(self._render_args(out))
+        silent = out.with_name('成片_静音.mp4')
+        music = out.with_name('成片_带音乐.mp4')
+        self.assertTrue(silent.is_file())
+        self.assertFalse(music.exists())
+        report = p.read_json(out.with_suffix('.render.json'))
+        self.assertIsNone(report['outputs']['music'])
+        self.assertTrue(any('audio' in w for w in report['warnings']))
 
 
 if __name__ == '__main__':

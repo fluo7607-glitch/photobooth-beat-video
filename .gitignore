@@ -6,4 +6,5 @@ work/
 *.mov
 *.MOV
 *.mp3
+!songs/*.mp3
 .DS_Store

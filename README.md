@@ -4,7 +4,7 @@
 
 **给 AI 助手的一句话：**
 
-> 下载 <仓库地址>，按 SKILL.md 把我上传的视频做成拍贴机卡点视频，检查四张照片的脸和手，交给我静音成片和照片条。
+> 下载 <仓库地址>，按 SKILL.md 把我上传的视频做成拍贴机卡点视频，检查四张照片的脸和手，交给我带音乐版和静音版成片、照片条和四张照片。
 
 `<仓库地址>` 请替换为实际发布地址；此目录本身没有创建远程仓库。豆包工作须有电脑文件操作、Python 执行及图片生成能力；其他具备这些能力的 AI 助手也能用。
 
@@ -81,21 +81,30 @@ python photobooth.py render --video "输入.mp4" --work "work" --out "成片.mp4
 python photobooth.py strip --work "work"
 ```
 
-得到 1080×1920、30fps、H.264/yuv420p MP4，以及 `work/strip.png`。成片默认 10.9 秒：四句 8.9 秒加结尾 2 秒。自动处理横屏、竖屏与 iPhone MOV 旋转信息，居中裁切填满 9:16。原视频不修改。额外输出同名 `.render.json`（源时间映射、停住、速度、照片位置、警告）和 `_关键帧/`（540px 宽 JPG）。应看成片与关键帧后再发布。
+得到 1080×1920、30fps、H.264/yuv420p MP4，以及 `work/strip.png`。成片默认 10.9 秒：四句 8.9 秒加结尾 2 秒。自动处理横屏、竖屏与 iPhone MOV 旋转信息，居中裁切填满 9:16。原视频不修改。
 
-默认**静音**；发布时在小红书曲库选《Last Christmas》，将音频起点对准 Once 起唱前约 0.5 秒。模板从参考录音测量，小红书曲库和不同翻唱的速度、起点可能不同，需要校准。
+默认一次同时输出两版视频、一份 `成片.render.json`（记录两个输出路径、音频来源、源时间映射、停住、速度、照片位置、警告）和一份 `成片_关键帧/`（540px 宽 JPG）：
 
-如要直接合入用户提供的音频，从音频文件第 0 秒对齐：
+- `成片_带音乐.mp4`：使用技能自带的 `songs/last_christmas.mp3`，从音频 0 秒对齐，按成片长度截断并在最后 1 秒淡出（AAC 192k），**可直接发布**。
+- `成片_静音.mp4`：无音轨版，**用于在小红书曲库自己配乐**（选《Last Christmas》，将音频起点对准 Once 起唱前约 0.5 秒；小红书曲库和不同翻唱的速度、起点可能不同，需要校准）。
+
+助手交付时还会一并整理 `work/strip.png` 照片条和 `四张照片/`（`照片1.png`–`照片4.png`）。应看成片与关键帧后再发布。
+
+如要替换自带音频或只输出静音版：
 
 ```bash
-python photobooth.py render --video "输入.mp4" --work "work" --out "带音乐.mp4" --music "我的音乐.mp3" --song last_christmas --year 2026
+# 用自己的音频替换自带音频（仍输出静音版和带音乐版）
+python photobooth.py render --video "输入.mp4" --work "work" --out "成片.mp4" --music "我的音乐.mp3" --song last_christmas --year 2026
+
+# 只输出静音版（成片_静音.mp4）
+python photobooth.py render --video "输入.mp4" --work "work" --out "成片.mp4" --no-music
 ```
 
-音频短则末尾补静音，长则裁到成片长度；不混入原视频声音。请自行取得音乐的使用与发布授权，版权责任由用户承担。仓库不含音乐、参考视频或人物素材。
+音频短则末尾补静音，长则裁到成片长度并结尾 1 秒淡出；不混入原视频声音。使用自定义音频时请自行取得授权；仓库不含参考视频或人物素材。
 
 ## 时间与版式
 
-[songs/last_christmas.json](songs/last_christmas.json) 仅含短歌词与时间，不含音频。成片 0 秒对应 Once 前 0.5 秒；闪光白色峰值在 1.0、3.2、6.0、7.7 秒，动作最佳帧对齐峰值。30fps 下时间会取整到最近一帧。
+[songs/last_christmas.json](songs/last_christmas.json) 记录短歌词、卡点时间并关联自带音频 [songs/last_christmas.mp3](songs/last_christmas.mp3)。成片 0 秒对应 Once 前 0.5 秒；闪光白色峰值在 1.0、3.2、6.0、7.7 秒，动作最佳帧对齐峰值。30fps 下时间会取整到最近一帧。
 
 动作之间先在前一最佳帧保持彩色短暂停住（最多 0.8 秒），不够再放慢过渡（不低于 0.75 倍）。间隔太长先加速（不超过 1.6 倍），仍不够从过渡中间剪掉。开头选择合适源起点；不足则第 0 帧补停。末尾继续播放到片尾，不够则停最后一帧。约束下无法填满的极短动作间隔会报错，不会无限定格。
 
@@ -118,10 +127,10 @@ python photobooth.py render --video "输入.mp4" --work "work" --out "成片.mp4
 - 脸被盖/照片消失：看 `.render.json` 的 `warnings`，换远一点的构图；正脸检测不是可靠的遮挡分割。
 - 中文乱码：指定实际可用的中文字体。缺字体会清楚报错。
 - 分析文件不匹配：重新分析当前视频；脚本校验视频 SHA256。
-- 编码或音频报错：检查源文件完整、磁盘空间、输出目录可写，先试静音版。`imageio-ffmpeg` 选择自带 ffmpeg，也支持其标准 `IMAGEIO_FFMPEG_EXE` 环境变量指定系统二进制。
+- 编码或音频报错：检查源文件完整、磁盘空间、输出目录可写，先用 `--no-music` 试静音版。`imageio-ffmpeg` 选择自带 ffmpeg，也支持其标准 `IMAGEIO_FFMPEG_EXE` 环境变量指定系统二进制。
 - Windows 路径：使用引号，不需要类 Unix 命令。CPU 渲染可能花几分钟，以终端进度为准。
 
-添加歌曲：复制现有 JSON 到 `songs/新名字.json`，设置四行 `lines`、四个递增 `flash_times`、`lyrics_end`；`--song 新名字`。片尾固定 2 秒。校准必须对实际录音试听，脚本不会听歌自动找词。
+添加歌曲：复制现有 JSON 到 `songs/新名字.json`，设置四行 `lines`、四个递增 `flash_times`、`lyrics_end`（可选设置 `"audio"` 指向 `songs/` 下的音频文件，不设则只输出静音版并提示 warning）；`--song 新名字`。片尾固定 2 秒。校准必须对实际录音试听，脚本不会听歌自动找词。
 
 ## 开发与许可
 
@@ -129,4 +138,6 @@ python photobooth.py render --video "输入.mp4" --work "work" --out "成片.mp4
 python -m unittest discover -s tests
 ```
 
-代码与原创文档采用 [MIT](LICENSE)。歌曲歌词与名称不因本项目而转让版权，歌词仅作本模板的同步标记；依赖和运行时系统字体各遵循原许可。不要将私人素材、照片和音频提交到公共仓库。项目在 macOS 实测，Windows 使用标准库路径和子进程接口设计，仍需 Windows 真机验证。
+代码与原创文档采用 [MIT](LICENSE)。歌曲歌词与名称不因本项目而转让版权，歌词仅作本模板的同步标记；依赖和运行时系统字体各遵循原许可。不要将私人素材、照片和个人音频提交到公共仓库。项目在 macOS 实测，Windows 使用标准库路径和子进程接口设计，仍需 Windows 真机验证。
+
+歌曲片段版权归原权利人，仅供个人制作卡点视频，权利人要求时会删除。

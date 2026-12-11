@@ -468,7 +468,27 @@ def load_song(name):
     snapped=[round(t*FPS)/FPS for t in targets]
     if snapped[0]<=0 or any(b<=a for a,b in zip(snapped,snapped[1:])) or round(end*FPS)/FPS<=snapped[-1]:
         raise ValueError('闪光时间在30fps取整后重合或超出结束时间，请将时间间隔设大一点')
+    if 'audio' in song and song['audio'] is not None and not isinstance(song['audio'], str):
+        raise ValueError('歌词模板 audio 字段须为文件名字符串')
     return song
+
+
+def resolve_music(args, song, warnings):
+    """Determine audio file and source label for render."""
+    if getattr(args, 'no_music', False):
+        return None, 'none (--no-music)'
+    if args.music:
+        music_path = Path(args.music)
+        if not music_path.is_file():
+            raise ValueError('音乐文件不存在：' + args.music)
+        return music_path, 'user: ' + str(music_path.resolve())
+    if song.get('audio'):
+        music_path = (ROOT / 'songs' / song['audio']).resolve()
+        if not music_path.is_file():
+            raise ValueError('歌曲模板音频不存在：' + str(music_path))
+        return music_path, 'song: ' + song['audio']
+    warnings.append('歌曲模板 %s 没有 audio 字段，只输出静音版' % args.song)
+    return None, 'none (song has no audio)'
 
 
 def render(args):
@@ -483,6 +503,18 @@ def render(args):
     targets=[round(t*FPS)/FPS for t in song['flash_times']]
     end=round(song['lyrics_end']*FPS)/FPS
     plan=make_timeline(poses,targets,end,duration)
+    warnings=[]
+    music_path,audio_source=resolve_music(args,song,warnings)
+    out=Path(args.out).resolve()
+    if out.suffix.lower()!='.mp4':
+        raise ValueError('成片输出请使用 .mp4 扩展名')
+    silent_out=out.with_name(out.stem+'_静音.mp4')
+    music_out=out.with_name(out.stem+'_带音乐.mp4') if music_path is not None else None
+    protected_targets={out,silent_out}|({music_out} if music_out else set())
+    if Path(args.video).resolve() in protected_targets:
+        raise ValueError('输出不能覆盖输入视频')
+    if music_path is not None and music_path.resolve() in protected_targets:
+        raise ValueError('输出不能覆盖音乐文件')
     photos=load_photos(work)
     strip=make_strip(photos,args.year,args.hand_font)
     strip.save(work/'strip.png')
@@ -491,7 +523,6 @@ def render(args):
     captions=[caption_layer(line,args.font,args.cjk_font) for line in song['lines']]
     detected=photo_faces(args.video,poses)
     boxes=[]
-    warnings=[]
     for n,faces in enumerate(detected,1):
         box=photo_box(faces)
         boxes.append(box)
@@ -502,19 +533,11 @@ def render(args):
         elif box[1] < 500 and box[1]+box[3] > 300:
             warnings.append('动作%d照片被上移至字幕区，字幕保留在最上层；建议换较远构图' % n)
     tiles=[photo_tile(photo,box[2],box[3]) if box else None for photo,box in zip(photos,boxes)]
-    out=Path(args.out).resolve()
-    if out.suffix.lower()!='.mp4':
-        raise ValueError('成片输出请使用 .mp4 扩展名')
-    if out==Path(args.video).resolve():
-        raise ValueError('输出不能覆盖输入视频')
-    if args.music and not Path(args.music).is_file():
-        raise ValueError('音乐文件不存在：'+args.music)
-    if args.music and out==Path(args.music).resolve():
-        raise ValueError('输出不能覆盖音乐文件')
     out.parent.mkdir(parents=True,exist_ok=True)
     keys=out.parent/(out.stem+'_关键帧')
     keys.mkdir(exist_ok=True)
     frame_count=round((end+2)*FPS)
+    duration_sec=frame_count/FPS
     selected_keys={round(t*FPS):'flash%d' % (i+1) for i,t in enumerate(targets)}
     # Also inspect the photo after it has faded in, not only under peak white.
     selected_keys.update({round((t+.3)*FPS):'photo%d' % (i+1) for i,t in enumerate(targets)})
@@ -575,18 +598,22 @@ def render(args):
                 if encoder.poll() is None:
                     encoder.terminate()
                     encoder.wait()
-        if args.music:
+        if music_path is not None:
             muxed=Path(tmp)/'music.mp4'
-            command=[ffmpeg(),'-hide_banner','-loglevel','error','-y','-i',str(temp),'-i',str(Path(args.music)),
-                     '-map','0:v:0','-map','1:a:0','-c:v','copy','-af','apad','-c:a','aac','-b:a','192k',
-                     '-t',str(frame_count/FPS),'-movflags','+faststart',str(muxed)]
+            fade_d=min(1.0,duration_sec)
+            fade_st=max(0.0,duration_sec-fade_d)
+            af='apad,atrim=0:%.6f,afade=t=out:st=%.6f:d=%.6f' % (duration_sec,fade_st,fade_d)
+            command=[ffmpeg(),'-hide_banner','-loglevel','error','-y','-i',str(temp),'-i',str(music_path),
+                     '-map','0:v:0','-map','1:a:0','-c:v','copy','-af',af,'-c:a','aac','-b:a','192k',
+                     '-t','%.6f' % duration_sec,'-movflags','+faststart',str(muxed)]
             completed=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             if completed.returncode:
                 raise ValueError('音频合入失败：'+completed.stderr.decode('utf-8',errors='replace')[-2000:])
-            os.replace(muxed,out)
+            os.replace(temp,silent_out)
+            os.replace(muxed,music_out)
         else:
-            os.replace(temp,out)
-    decoded = frames(out,540,960)
+            os.replace(temp,silent_out)
+    decoded = frames(silent_out,540,960)
     try:
         for i,rgb in enumerate(decoded):
             if i in selected_keys:
@@ -595,15 +622,17 @@ def render(args):
                 break
     finally:
         decoded.close()
-    report=dict(output=str(out),fps=FPS,size=[W,H],duration=frame_count/FPS,
+    report=dict(outputs=dict(silent=str(silent_out),music=str(music_out) if music_out else None),
+                audio_source=audio_source,fps=FPS,size=[W,H],duration=duration_sec,
                 source_poses=poses,requested_flashes=song['flash_times'],actual_flashes=targets,
                 timeline=plan,photo_boxes=boxes,faces=detected,warnings=warnings,
-                audio='user music aligned at 0s' if args.music else 'silent',
                 keyframes=str(keys))
     write_json(out.with_suffix('.render.json'),report)
     for warning in warnings:
         print('注意：'+warning)
-    print('成片：'+str(out))
+    print('成片（静音）：'+str(silent_out))
+    if music_out:
+        print('成片（带音乐）：'+str(music_out))
 
 
 def main():
@@ -615,11 +644,13 @@ def main():
     a.add_argument('--song',default='last_christmas',help='生成照片前预检歌词时间线')
     a.add_argument('--poses',help='覆盖自动找帧，四个递增秒数，例如 1.65,3.2,5.6,7.2')
     a.set_defaults(run=analyze)
-    r=commands.add_parser('render',help='合成 1080×1920 静音/带用户音频视频')
+    r=commands.add_parser('render',help='合成 1080×1920 静音版与带音乐版视频')
     r.add_argument('--video',required=True)
     r.add_argument('--work',required=True)
     r.add_argument('--out',required=True)
-    r.add_argument('--music')
+    mg=r.add_mutually_exclusive_group()
+    mg.add_argument('--music',help='用户音频文件，替换歌曲自带音频')
+    mg.add_argument('--no-music',action='store_true',help='只输出静音版')
     r.add_argument('--song',default='last_christmas')
     r.add_argument('--poses')
     r.add_argument('--font',help='英文字体文件')
