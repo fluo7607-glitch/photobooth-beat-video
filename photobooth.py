@@ -348,28 +348,37 @@ def flash_alpha(t,target):
     return 0
 
 
+def photo_faces(video, poses):
+    # Layout follows the exact source frame aligned to each flash, not later motion.
+    requested = {}
+    for n, pose in enumerate(poses):
+        requested.setdefault(round(pose*FPS), []).append(n)
+    detected = [[] for _ in poses]
+    cascade = detector()
+    stream = frames(video)
+    try:
+        for i, rgb in enumerate(stream):
+            if i in requested:
+                faces = [[v*4 for v in face] for face in faces_in(rgb, cascade)]
+                for n in requested[i]:
+                    detected[n] = faces
+            if i >= max(requested):
+                break
+    finally:
+        stream.close()
+    anchors = [face for faces in detected for face in faces]
+    return [plausible_faces(faces, anchors) for faces in detected]
+
+
 def photo_box(faces):
-    floor = max([y+h+12 for x,y,w,h in faces], default=.53*H-60)+60
-    widths = (round(.33*W), round(.28*W))
-    def overlaps(x,y,w,h):
-        return [f for f in faces if x < f[0]+f[2] and x+w > f[0]
-                and y < f[1]+f[3] and y+h > f[1]]
-    for width in widths:
+    chin = max([y+h for x,y,w,h in faces], default=.53*H-60)
+    # Preserve size first: consume the 60px gap before reducing width pixel by pixel.
+    for width in range(round(.33*W), round(.30*W)-1, -1):
         height=round(width*4/3)
         x=(W-width)//2
-        y=round(floor)
-        if y+height <= 1580 and not overlaps(x,y,width,height):
+        y=min(round(chin+60), H-340-height)
+        if y >= chin:
             return x,y,width,height
-    # Only after shrinking, move upwards as far as necessary to avoid every face.
-    width=widths[-1]
-    height=round(width*4/3)
-    x=(W-width)//2
-    y=min(round(floor),1580-height)
-    for _ in range(len(faces)+1):
-        hits=overlaps(x,y,width,height)
-        if not hits:
-            return (x,y,width,height) if y>=0 else None
-        y=min(f[1] for f in hits)-height-12
     return None
 
 
@@ -480,33 +489,8 @@ def render(args):
     strip_height=round(H*.75)
     strip=strip.resize((round(strip.width*strip_height/strip.height),strip_height),Image.Resampling.LANCZOS)
     captions=[caption_layer(line,args.font,args.cjk_font) for line in song['lines']]
-    # Include every source frame visible during each photo, so a moving head cannot
-    # drift into a box that was safe only at the flash instant.
-    requested = {}
-    for n,target in enumerate(targets):
-        for out_index in range(round(target*FPS),min(round((target+1.3)*FPS),round(end*FPS))):
-            index=min(round(source_time(plan,out_index/FPS)*FPS),round(duration*FPS)-1)
-            requested.setdefault(index,set()).add(n)
-    cascade=detector()
-    boxes,detected=[],[[] for _ in poses]
-    anchors=[]
-    pose_indices={round(t*FPS) for t in poses}
-    check_stream=frames(args.video)
-    try:
-        for i,rgb in enumerate(check_stream):
-            if i in requested:
-                faces=[[v*4 for v in f] for f in faces_in(rgb,cascade)]
-                if i in pose_indices:
-                    anchors.extend(faces)
-                for n in requested[i]:
-                    for face in faces:
-                        if face not in detected[n]:
-                            detected[n].append(face)
-            if i>=max(requested):
-                break
-    finally:
-        check_stream.close()
-    detected=[plausible_faces(faces,anchors) for faces in detected]
+    detected=photo_faces(args.video,poses)
+    boxes=[]
     warnings=[]
     for n,faces in enumerate(detected,1):
         box=photo_box(faces)
@@ -514,7 +498,7 @@ def render(args):
         if not faces:
             warnings.append('动作%d未检测到正脸，使用默认照片位置；请检查是否遮脸' % n)
         if box is None:
-            warnings.append('动作%d在照片显示期间没有不遮脸的位置，已省略该次弹出照片，请换较远构图' % n)
+            warnings.append('动作%d在拍照帧没有不遮脸的位置，已省略该次弹出照片，请换较远构图' % n)
         elif box[1] < 500 and box[1]+box[3] > 300:
             warnings.append('动作%d照片被上移至字幕区，字幕保留在最上层；建议换较远构图' % n)
     tiles=[photo_tile(photo,box[2],box[3]) if box else None for photo,box in zip(photos,boxes)]

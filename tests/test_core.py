@@ -1,8 +1,41 @@
 import unittest
+from unittest.mock import patch
 import photobooth as p
 
 
 class TimelineTests(unittest.TestCase):
+    def test_photo_faces_only_uses_capture_frames(self):
+        # The head moves down immediately after the capture; it must not shrink the photo.
+        rgbs = [p.np.full((1, 1, 3), i, p.np.uint8) for i in range(90)]
+        def detect(rgb, cascade):
+            return [[10, 100 if int(rgb[0, 0, 0]) == 30 else 300, 50, 50]]
+        with patch.object(p, 'frames', return_value=(rgb for rgb in rgbs)), \
+                patch.object(p, 'detector', return_value=None), \
+                patch.object(p, 'faces_in', side_effect=detect):
+            self.assertEqual(p.photo_faces('video.mp4', [1]), [[[40, 400, 200, 200]]])
+
+    def test_photo_default_width_and_chin_gap(self):
+        self.assertEqual(p.photo_box([[400, 700, 250, 300]]), (362, 1060, 356, 475))
+
+    def test_photo_reduces_gap_before_width(self):
+        self.assertEqual(p.photo_box([[400, 800, 200, 280]]), (362, 1105, 356, 475))
+        self.assertEqual(p.photo_box([[400, 800, 200, 305]]), (362, 1105, 356, 475))
+
+    def test_photo_shrinks_gradually_only_after_zero_gap(self):
+        self.assertEqual(p.photo_box([[400, 800, 200, 320]]), (367, 1120, 345, 460))
+        self.assertEqual(p.photo_box([[400, 800, 200, 348]]), (378, 1148, 324, 432))
+
+    def test_photo_omits_after_minimum_width_cannot_fit_below_chin(self):
+        self.assertIsNone(p.photo_box([[400, 800, 200, 349]]))
+        self.assertIsNone(p.photo_box([[0, 0, 1080, 1920]]))
+
+    def test_photo_no_faces_uses_default_position(self):
+        self.assertEqual(p.photo_box([]), (362, round(.53*p.H), 356, 475))
+
+    def test_photo_gap_uses_lowest_chin_of_all_people(self):
+        self.assertEqual(p.photo_box([[20, 800, 100, 300], [800, 700, 200, 200]]),
+                         (362, 1105, 356, 475))
+
     def test_pose_anchors_and_bounds(self):
         for poses in ([1.65, 3.2, 5.6, 7.2], [0.1, 1.6, 3.8, 5.2],
                       [1, 5, 9, 13]):
